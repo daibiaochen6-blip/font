@@ -1,0 +1,33 @@
+name: Inspect Fonts
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/inspect_fonts.py"
+      - ".github/workflows/inspect.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+        env:
+          GIT_DEFAULT_HASH: sha256
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install fontTools
+        run: pip install "fonttools>=4.50" brotli
+
+      - name: Inspect fonts
+        run: python scripts/inspect_fonts.py
