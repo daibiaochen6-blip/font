@@ -168,7 +168,28 @@ def main():
     hvar = out["HVAR"].table
     mapping = getattr(hvar.AdvWidthMap, "mapping", None)
     if isinstance(mapping, dict):
-        print("\nHVAR 新字形映射示例:", {n: mapping.get(n) for n in list(cmap.values())[-3:]})
+        print("\nHVAR 新字形映射:", {n: mapping.get(n) for n in (cmap[0x4E2D], cmap[0x9FA5], cmap[0x3002])})
+
+    # 用 HarfBuzz 实际排版，检查字重变化下的步进宽度与字形映射
+    try:
+        import uharfbuzz as hb
+        blob = hb.Blob.from_file_path(OUTPUT)
+        face = hb.Face(blob)
+        hb_font = hb.Font(face)
+        text = "中文字体测试ABC"
+        for w in (100, 400, 900):
+            hb_font.set_variations({"wght": w, "wdth": 100, "opsz": 28})
+            buf = hb.Buffer()
+            buf.add_str(text)
+            buf.guess_segment_properties()
+            hb.shape(hb_font, buf, {"kern": True, "liga": True})
+            gids = [info.codepoint for info in buf.glyph_infos]
+            advs = [pos.x_advance for pos in buf.glyph_positions]
+            print(f"\nHarfBuzz wght={w} text={text}")
+            print("  gids:", gids)
+            print("  advances:", advs)
+    except Exception as exc:
+        print("HarfBuzz 校验不可用:", type(exc).__name__, exc)
     print("[校验完成]")
 
 
