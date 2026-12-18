@@ -26,7 +26,6 @@ def probe_iup():
     for name in ("iup_delta", "iup_delta_optimize", "iup_contour", "iup_contour_optimize"):
         if hasattr(iup, name):
             print(" ", name, inspect.signature(getattr(iup, name)))
-    print(inspect.getsource(iup.iup_delta)[:2500])
 
 
 def probe_pingfang():
@@ -147,11 +146,13 @@ def probe_pingfang():
 
 
 def main():
-    probe_iup()
-    print("=" * 78)
-    probe_sf_pro()
-    print("=" * 78)
-    probe_pingfang()
+    import traceback
+    for fn in (probe_iup, probe_sf_pro, probe_pingfang):
+        print("=" * 78)
+        try:
+            fn()
+        except Exception:
+            traceback.print_exc()
 
 
 if __name__ == "__main__":
