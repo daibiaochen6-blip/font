@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - "scripts/inspect_fonts.py"
+      - "tools/validate_output.py"
       - ".github/workflows/inspect.yml"
 
 permissions:
@@ -29,5 +30,5 @@ jobs:
       - name: Install fontTools
         run: pip install "fonttools>=4.50" brotli
 
-      - name: Inspect fonts
-        run: python scripts/inspect_fonts.py
+      - name: Validate merged variable font
+        run: python tools/validate_output.py
