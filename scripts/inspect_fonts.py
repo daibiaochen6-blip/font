@@ -1,154 +1,157 @@
 #!/usr/bin/env python3
-"""临时检查脚本：打印 fonts/base 与 fonts/donor 内字体结构信息。"""
-import json
-from pathlib import Path
+"""临时检查脚本：分析 PingFang SC 可变字体与 SF Pro 的合并所需细节。"""
+import inspect
+from collections import Counter
 
-from fontTools.ttLib import TTCollection, TTFont
-
-
-def print_axis_info(font):
-    if "fvar" not in font:
-        return
-    fvar = font["fvar"]
-    axes = [
-        {"tag": a.axisTag, "min": a.minValue, "default": a.defaultValue, "max": a.maxValue}
-        for a in fvar.axes
-    ]
-    instances = [
-        {"name": font["name"].getDebugName(i.subfamilyNameID), "coords": i.coordinates}
-        for i in fvar.instances
-    ]
-    print("  fvar axes:", json.dumps(axes, ensure_ascii=False))
-    print("  fvar instances:", len(instances), json.dumps(instances[:14], ensure_ascii=False))
+from fontTools.ttLib import TTFont
+from fontTools.varLib import iup
 
 
-def inspect_font(font, label):
-    print("=" * 78)
-    print("FONT:", label)
-    print("  tables:", sorted(font.keys()))
-    print("  unitsPerEm:", font["head"].unitsPerEm, "numGlyphs:", font["maxp"].numGlyphs,
-          "post.format:", font["post"].formatType)
-    cmap = font.getBestCmap() or {}
-    cjk_basic = [cp for cp in cmap if 0x4E00 <= cp <= 0x9FFF]
-    cjk_ext = [cp for cp in cmap if 0x3400 <= cp <= 0x4DBF or 0x20000 <= cp <= 0x2FA1F]
-    cjk_punct = [cp for cp in cmap if 0x3000 <= cp <= 0x303F or 0xFF00 <= cp <= 0xFFEF]
-    print(f"  cmap total={len(cmap)} cjk_basic={len(cjk_basic)} cjk_ext={len(cjk_ext)} "
-          f"cjk_punct_fullwidth={len(cjk_punct)} has_4E00={0x4E00 in cmap}")
-    print_axis_info(font)
+def probe_sf_pro():
+    font = TTFont("fonts/base/SF-Pro.ttf")
+    print("SF Pro dir(HVAR):", [a for a in dir(font["HVAR"].table) if not a.startswith("_")])
+    gvar = font["gvar"]
+    print("SF Pro dir(gvar):", [a for a in dir(gvar) if not a.startswith("_")])
+    tv = gvar.variations["A"][0]
+    print("SF Pro TupleVariation dir:", [a for a in dir(tv) if not a.startswith("_")])
+    print("SF Pro gvar A tuples:", [(t.axes, len(t.coordinates), sum(1 for c in t.coordinates if c == (0, 0))) for t in gvar.variations["A"][:5]])
+    glyf = font["glyf"]
+    glyph = glyf["A"]
+    print("SF glyph methods:", [a for a in dir(glyph) if not a.startswith("_")])
+    print("SF A has glyphOrder? glyf.glyphOrder attr:", hasattr(glyf, "glyphOrder"))
 
-    if "name" in font:
-        n = font["name"]
-        print("  names:", {nid: n.getDebugName(nid) for nid in (1, 2, 4, 6, 16, 17, 25)})
-    if "OS/2" in font:
-        os2 = font["OS/2"]
-        print("  OS/2 weightClass:", os2.usWeightClass, "fsSelection:", bin(os2.fsSelection),
-              "typo:", os2.sTypoAscender, os2.sTypoDescender, os2.sTypoLineGap,
-              "win:", os2.usWinAscent, os2.usWinDescent)
-    if "hhea" in font:
-        h = font["hhea"]
-        print("  hhea asc/desc/gap:", h.ascent, h.descent, h.lineGap,
-              "numberOfHMetrics:", h.numberOfHMetrics)
-    if "avar" in font:
-        print("  avar:", font["avar"].segments)
-    if "STAT" in font:
+
+def probe_iup():
+    print("iup module:", [n for n in dir(iup) if not n.startswith("_")])
+    for name in ("iup_delta", "iup_delta_optimize", "iup_contour", "iup_contour_optimize"):
+        if hasattr(iup, name):
+            print(" ", name, inspect.signature(getattr(iup, name)))
+    print(inspect.getsource(iup.iup_delta)[:2500])
+
+
+def probe_pingfang():
+    font = TTFont("fonts/donor/PingFangUI.ttc", fontNumber=0)
+    glyf = font["glyf"]
+    hmtx = font["hmtx"]
+    cmap = font.getBestCmap()
+    gvar = font["gvar"]
+    print("PF dir(HVAR):", [a for a in dir(font["HVAR"].table) if not a.startswith("_")])
+    hvar = font["HVAR"].table
+    for attr in ("AdvanceWidthMapping", "LsbMapping", "RsbMapping", "VarStore"):
         try:
-            print("  STAT version:", font["STAT"].table.Version)
+            val = getattr(hvar, attr)
+            print(" PF HVAR", attr, "->", type(val))
         except Exception as exc:
-            print("  STAT err:", exc)
+            print(" PF HVAR", attr, "ERR", type(exc).__name__, exc)
+    try:
+        print(" PF HVAR table keys:", list(hvar.__dict__.keys()))
+        if "AdvanceWidthMapping" in hvar.__dict__:
+            awm = hvar.__dict__["AdvanceWidthMapping"]
+            print("  awm:", type(awm), getattr(awm, "Mapping", None) and len(awm.Mapping))
+    except Exception as exc:
+        print(" PF HVAR dict err:", exc)
 
-    if "gvar" in font:
-        gvar = font["gvar"]
-        shared = getattr(gvar, "sharedTuples", None)
-        print("  gvar version:", gvar.version, "axisCount:", getattr(gvar, "axisCount", None),
-              "sharedTuples:", (len(shared) if shared is not None else getattr(gvar, "sharedTupleCount", None)),
-              "glyphs_with_variations:", len(gvar.variations))
-        samples = []
-        if "A" in gvar.variations:
-            samples.append("A")
-        if "one" in gvar.variations:
-            samples.append("one")
-        if 0x4E00 in cmap:
-            samples.append(cmap[0x4E00])
-        if 0x4E2D in cmap:
-            samples.append(cmap[0x4E2D])
-        for gname in samples:
-            if gname in gvar.variations:
-                vs = gvar.variations[gname]
-                print(f"    gvar[{gname}]: {len(vs)} tuples")
-                for t in vs[:8]:
-                    coords = None
-                    if t.coordinates is not None:
-                        coords = [c[:5] for c in t.coordinates[:2]]
-                    print(f"      axes={t.axes} nPoints={len(t.coordinates) if t.coordinates is not None else None} "
-                          f"sampleDeltas={coords}")
+    def count_range(lo, hi):
+        return sorted(cp for cp in cmap if lo <= cp <= hi)
 
-    if "HVAR" in font:
-        try:
-            hvar = font["HVAR"].table
-            print("  HVAR: VarStore=", hvar.VarStore is not None,
-                  "AdvanceMapping=", hvar.AdvanceWidthMapping is not None,
-                  "LSBs=", hvar.LsbMapping is not None,
-                  "RSBs=", hvar.RsbMapping is not None)
-        except Exception as exc:
-            print("  HVAR err:", exc)
-    if "glyf" in font:
-        glyf = font["glyf"]
-        composites = 0
-        for name in font.getGlyphOrder():
-            if glyf[name].isComposite():
-                composites += 1
-        print("  glyf composites:", composites)
-        if 0x4E00 in cmap:
-            gname = cmap[0x4E00]
-            glyph = glyf[gname]
-            print(f"  sample CJK glyph U+4E00 name={gname} isComposite={glyph.isComposite()} "
-                  f"numberOfContours={getattr(glyph, 'numberOfContours', None)}")
-        if 0x4E2D in cmap:
-            gname = cmap[0x4E2D]
-            glyph = glyf[gname]
-            print(f"  sample CJK glyph U+4E2D name={gname} isComposite={glyph.isComposite()} "
-                  f"numberOfContours={getattr(glyph, 'numberOfContours', None)}")
-    if "GDEF" in font:
-        try:
-            gdef = font["GDEF"].table
-            print("  GDEF version:", gdef.Version, "GlyphClassDef:", gdef.GlyphClassDef is not None,
-                  "VarStore:", getattr(gdef, "VarStore", None) is not None)
-        except Exception as exc:
-            print("  GDEF err:", exc)
-    for tag in ("GSUB", "GPOS"):
-        if tag in font:
-            table = font[tag].table
-            feats = sorted({fr.FeatureTag for fr in table.FeatureList.FeatureRecord}) if table.FeatureList else []
-            print(f"  {tag} features:", feats)
+    ranges = {
+        "basic 4E00-9FFF": (0x4E00, 0x9FFF),
+        "extA 3400-4DBF": (0x3400, 0x4DBF),
+        "extB+ 20000-3FFFF": (0x20000, 0x3FFFF),
+        "punct 3000-303F": (0x3000, 0x303F),
+        "fullwidth FF00-FFEF": (0xFF00, 0xFFEF),
+        "radicals 2E80-2FFF": (0x2E80, 0x2FFF),
+        "compat F900-FAFF": (0xF900, 0xFAFF),
+        "compat2 2F800-2FA1F": (0x2F800, 0x2FA1F),
+        "kana 3040-30FF": (0x3040, 0x30FF),
+        "bopomofo 3100-312F": (0x3100, 0x312F),
+    }
+    selected = {}
+    for label, (lo, hi) in ranges.items():
+        cps = count_range(lo, hi)
+        print(f"range {label}: {len(cps)}")
+        if label in ("basic 4E00-9FFF", "extA 3400-4DBF", "punct 3000-303F", "fullwidth FF00-FFEF"):
+            selected[label] = cps
 
+    target_glyphs = []
+    for label, cps in selected.items():
+        target_glyphs.extend(cmap[cp] for cp in cps)
+    target_glyphs = list(dict.fromkeys(target_glyphs))
+    print("target glyph count (basic+extA+punct+fullwidth):", len(target_glyphs))
 
-def inspect_path(path):
-    suffix = path.suffix.lower()
-    if suffix == ".ttc":
-        coll = TTCollection(str(path), lazy=True)
-        print(f"TTC {path.name}: {len(coll.fonts)} fonts")
-        for index in range(len(coll.fonts)):
-            try:
-                font = TTFont(str(path), fontNumber=index, lazy=False)
-                inspect_font(font, f"{path.name} #{index}")
-                font.close()
-            except Exception as exc:
-                print(f"  [ERROR] font #{index}: {exc}")
-        coll.close()
-    elif suffix in (".ttf", ".otf"):
-        font = TTFont(str(path), lazy=False)
-        inspect_font(font, path.name)
-        font.close()
+    comp = 0
+    missing_gvar = 0
+    advances = Counter()
+    tuple_sig = Counter()
+    none_coord_glyphs = 0
+    coord_len_diff = Counter()
+    max_tuples = 0
+    odd_tuples = Counter()
+    for gname in target_glyphs:
+        glyph = glyf[gname]
+        advances[hmtx[gname][0]] += 1
+        if glyph.isComposite():
+            comp += 1
+        if gname not in gvar.variations:
+            missing_gvar += 1
+            continue
+        tvs = gvar.variations[gname]
+        max_tuples = max(max_tuples, len(tvs))
+        has_none = False
+        for tv in tvs:
+            sig = tuple(sorted((ax, tuple(round(v, 4) for v in vals)) for ax, vals in tv.axes.items()))
+            tuple_sig[sig] += 1
+            if tv.coordinates is None:
+                has_none = True
+            elif any(c is None for c in tv.coordinates):
+                has_none = True
+        if has_none:
+            none_coord_glyphs += 1
+    print("target composites:", comp, "missing gvar:", missing_gvar, "max tuples/glyph:", max_tuples)
+    print("advances distribution:", advances.most_common(8))
+    print("glyphs with None in gvar coordinates:", none_coord_glyphs)
+    print("tuple signatures:")
+    for sig, cnt in tuple_sig.most_common(20):
+        print("  ", cnt, sig)
+
+    # 抽样字体轮廓与 gvar 细节
+    for cp in (0x4E00, 0x4E2D, 0x9FA5, 0x3002):
+        gname = cmap.get(cp)
+        if not gname:
+            continue
+        glyph = glyf[gname]
+        tv_list = gvar.variations.get(gname, [])
+        print(f"sample U+{cp:04X} glyph={gname} composite={glyph.isComposite()} numberOfContours={getattr(glyph, 'numberOfContours', None)}")
+        if glyph.isComposite():
+            print("  components:", [(c.glyphName, getattr(c, 'x', None), getattr(c, 'y', None), getattr(c, 'flags', None)) for c in glyph.components])
+            comp_glyphs = [c.glyphName for c in glyph.components]
+            print("  comp glyphs mapped cps:", [hex(c) for c in cmap if cmap[c] in comp_glyphs][:5])
+            print("  comp glyph gvar:", {cg: len(gvar.variations.get(cg, [])) for cg in comp_glyphs})
+        else:
+            glyph.expand(glyf)
+            print("  coordinates len:", len(glyph.coordinates), "ends:", glyph.endPtsOfContours[:6])
+        for tv in tv_list:
+            coords = tv.coordinates
+            n_none = sum(1 for c in coords if c is None) if coords is not None else None
+            print("  tv axes:", tv.axes, "coords_len:", None if coords is None else len(coords), "none_entries:", n_none)
+            if coords is not None:
+                print("   first coords:", coords[:4], "last coords:", coords[-6:])
+
+    # 检查 gvar 是否使用共享元组，以及 tuple 坐标在编译时如何保存
+    print("PF gvar sharedTupleCount:", getattr(gvar, "sharedTupleCount", None))
+    print("PF maxp.numGlyphs:", font["maxp"].numGlyphs, "hhea.numberOfHMetrics:", font["hhea"].numberOfHMetrics)
+    print("PF hmtx:\n  glyph order first 5:", font.getGlyphOrder()[:5])
+    print("PF post format:", font["post"].formatType)
+    # 检查 SF Pro 中将要冲突的名称/尺寸
+    print("PF head flags:", font["head"].flags, "PF OS/2 fsType:", font["OS/2"].fsType)
 
 
 def main():
-    for folder in ("fonts/base", "fonts/donor"):
-        path = Path(folder)
-        if not path.is_dir():
-            continue
-        for item in sorted(path.iterdir()):
-            if item.is_file() and item.suffix.lower() in (".ttf", ".otf", ".ttc"):
-                inspect_path(item)
+    probe_iup()
+    print("=" * 78)
+    probe_sf_pro()
+    print("=" * 78)
+    probe_pingfang()
 
 
 if __name__ == "__main__":
