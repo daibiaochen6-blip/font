@@ -83,11 +83,11 @@ jobs:
             curl -fL --retry 3 --connect-timeout 20 -o "$dest/$name" "$url"
           }
           if [ -n "$BASE_URL" ]; then
-            find fonts/base -maxdepth 1 -type f \( -iname '*.ttf' -o -iname '*.otf' \) -delete
+            find fonts/base -maxdepth 1 -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -delete
             download "$BASE_URL" fonts/base
           fi
           if [ -n "$DONOR_URLS" ]; then
-            find fonts/donor -maxdepth 1 -type f \( -iname '*.ttf' -o -iname '*.otf' \) -delete
+            find fonts/donor -maxdepth 1 -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -delete
             for url in $DONOR_URLS; do
               download "$url" fonts/donor
             done
@@ -96,7 +96,7 @@ jobs:
       - name: Check font inputs
         id: check
         run: |
-          count=$(find fonts/base fonts/donor -maxdepth 1 -type f \( -iname '*.ttf' -o -iname '*.otf' \) 2>/dev/null | wc -l)
+          count=$(find fonts/base fonts/donor -maxdepth 1 -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) 2>/dev/null | wc -l)
           echo "找到 $count 个字库文件"
           if [ "$count" -eq 0 ]; then
             echo "has_fonts=false" >> "$GITHUB_OUTPUT"

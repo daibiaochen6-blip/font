@@ -1,8 +1,13 @@
 {
-  "output_name": "Merged-Regular",
-  "family_name": "",
+  "mode": "variable-cjk",
+  "output_name": "SFPro-PingFangSC",
+  "family_name": "SF Pro CJK",
   "style_name": "Regular",
-  "strategy": "fill-missing",
-  "formats": ["ttf", "woff2"],
-  "donors": {}
+  "formats": ["ttf"],
+  "donors": {
+    "PingFangUI.ttc": {
+      "font_number": 0,
+      "ranges": ["U+3400-4DBF", "U+4E00-9FFF", "U+3000-303F", "U+FF00-FFEF"]
+    }
+  }
 }
