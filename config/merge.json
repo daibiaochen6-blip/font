@@ -1,0 +1,8 @@
+{
+  "output_name": "Merged-Regular",
+  "family_name": "",
+  "style_name": "Regular",
+  "strategy": "fill-missing",
+  "formats": ["ttf", "woff2"],
+  "donors": {}
+}

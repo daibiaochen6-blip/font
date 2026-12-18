@@ -1,0 +1,139 @@
+name: Build Font
+
+on:
+  push:
+    paths:
+      - "fonts/**"
+      - "config/**"
+      - "scripts/**"
+      - "requirements.txt"
+      - ".github/workflows/build-font.yml"
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "可选：主字体直链（提供后替换 fonts/base 内的字体参与本次编译，不提交源文件）"
+        required: false
+        default: ""
+      donor_urls:
+        description: "可选：补充字体直链，空格或换行分隔（提供后替换 fonts/donor 内的字体参与本次编译，不提交源文件）"
+        required: false
+        default: ""
+      strategy:
+        description: "合并策略"
+        required: false
+        type: choice
+        options:
+          - fill-missing
+          - donor-wins
+        default: fill-missing
+      output_name:
+        description: "输出文件名（不含扩展名，留空则使用 config/merge.json）"
+        required: false
+        default: ""
+      publish:
+        description: "是否把编译产物提交回仓库 dist/ 目录"
+        required: false
+        type: choice
+        options:
+          - "true"
+          - "false"
+        default: "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-font-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch fonts from URLs
+        if: github.event_name == 'workflow_dispatch' && (inputs.base_url != '' || inputs.donor_urls != '')
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+          DONOR_URLS: ${{ inputs.donor_urls }}
+        run: |
+          set -euo pipefail
+          download() {
+            local url="$1" dest="$2" name
+            name="$(basename "${url%%[?#]*}")"
+            mkdir -p "$dest"
+            echo "Downloading $url -> $dest/$name"
+            curl -fL --retry 3 --connect-timeout 20 -o "$dest/$name" "$url"
+          }
+          if [ -n "$BASE_URL" ]; then
+            find fonts/base -maxdepth 1 -type f \( -iname '*.ttf' -o -iname '*.otf' \) -delete
+            download "$BASE_URL" fonts/base
+          fi
+          if [ -n "$DONOR_URLS" ]; then
+            find fonts/donor -maxdepth 1 -type f \( -iname '*.ttf' -o -iname '*.otf' \) -delete
+            for url in $DONOR_URLS; do
+              download "$url" fonts/donor
+            done
+          fi
+
+      - name: Check font inputs
+        id: check
+        run: |
+          count=$(find fonts/base fonts/donor -maxdepth 1 -type f \( -iname '*.ttf' -o -iname '*.otf' \) 2>/dev/null | wc -l)
+          echo "找到 $count 个字库文件"
+          if [ "$count" -eq 0 ]; then
+            echo "has_fonts=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::fonts/ 目录中暂无字体文件，跳过编译。"
+          else
+            echo "has_fonts=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge fonts
+        if: steps.check.outputs.has_fonts == 'true'
+        env:
+          INPUT_STRATEGY: ${{ inputs.strategy }}
+          INPUT_OUTPUT_NAME: ${{ inputs.output_name }}
+        run: |
+          args=()
+          if [ -n "$INPUT_STRATEGY" ]; then args+=(--strategy "$INPUT_STRATEGY"); fi
+          if [ -n "$INPUT_OUTPUT_NAME" ]; then args+=(--output-name "$INPUT_OUTPUT_NAME"); fi
+          python scripts/merge_fonts.py \
+            --config config/merge.json \
+            --base-dir fonts/base \
+            --donor-dir fonts/donor \
+            --out-dir dist \
+            "${args[@]}"
+
+      - name: Upload compiled fonts
+        if: steps.check.outputs.has_fonts == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-fonts
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Commit compiled fonts
+        if: steps.check.outputs.has_fonts == 'true' && (github.event_name == 'push' || inputs.publish == 'true')
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A dist
+          if git diff --cached --quiet; then
+            echo "dist/ 无变更，跳过提交"
+          else
+            git commit -m "build: 更新编译产物 [skip ci]"
+            git push
+          fi
