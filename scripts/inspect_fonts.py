@@ -58,8 +58,10 @@ def inspect_font(font, label):
 
     if "gvar" in font:
         gvar = font["gvar"]
+        shared = getattr(gvar, "sharedTuples", None)
         print("  gvar version:", gvar.version, "axisCount:", getattr(gvar, "axisCount", None),
-              "sharedTuples:", len(gvar.sharedTuples), "glyphs_with_variations:", len(gvar.variations))
+              "sharedTuples:", (len(shared) if shared is not None else getattr(gvar, "sharedTupleCount", None)),
+              "glyphs_with_variations:", len(gvar.variations))
         samples = []
         if "A" in gvar.variations:
             samples.append("A")
