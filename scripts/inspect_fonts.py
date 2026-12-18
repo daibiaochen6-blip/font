@@ -48,7 +48,8 @@ def main():
     print("hint_glyphs in first 2000:", hint_glyphs)
 
     # 测试 IUP 行为
-    print("calcInferredDeltas:", inspect.signature(iup.TupleVariation.calcInferredDeltas))
+    from fontTools.ttLib.tables._g_v_a_r import TupleVariation
+    print("calcInferredDeltas:", inspect.signature(TupleVariation.calcInferredDeltas))
     for cp in (0x4E2D, 0x4E00):
         gname = cmap[cp]
         glyph = glyf[gname]
