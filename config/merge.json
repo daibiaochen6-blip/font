@@ -1,9 +1,12 @@
 {
   "mode": "variable-cjk",
-  "output_name": "SFPro-PingFangSC",
-  "family_name": "SF Pro CJK",
+  "output_name": "OPPOSans40-PingFangSC",
+  "family_name": "OPPO Sans 4.0 PingFang",
   "style_name": "Regular",
   "formats": ["ttf"],
+  "fix_android_metrics": true,
+  "scale": 0.97,
+  "reuse_existing_glyphs": true,
   "donors": {
     "PingFangUI.ttc": {
       "font_number": 0,

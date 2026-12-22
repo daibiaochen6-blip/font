@@ -121,6 +121,13 @@ jobs:
             --out-dir dist \
             "${args[@]}"
 
+      - name: Validate compiled font
+        if: steps.check.outputs.has_fonts == 'true'
+        run: |
+          python scripts/validate_font.py \
+            --config config/merge.json \
+            --out-dir dist
+
       - name: Upload compiled fonts
         if: steps.check.outputs.has_fonts == 'true'
         uses: actions/upload-artifact@v4

@@ -19,6 +19,8 @@ from fontTools.ttLib.tables._g_l_y_f import GlyphCoordinates
 from fontTools.ttLib.tables._g_v_a_r import TupleVariation
 from fontTools.varLib import iup
 
+from android_fix import fix_android_metrics_and_scale
+
 FONT_EXTS = {".ttf", ".otf", ".ttc"}
 
 DEFAULT_CONFIG = {
@@ -117,6 +119,13 @@ def add_cmap_mapping(font, codepoint, glyph_name):
         cmap.tables.append(subtable)
 
 
+def apply_android_postprocess(font, config):
+    """按配置执行安卓度量修复 + 整体缩放。"""
+    if config.get("fix_android_metrics"):
+        scale = float(config.get("scale", 0.97))
+        fix_android_metrics_and_scale(font, scale)
+
+
 def save_outputs(font, out_dir, output_name, formats):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -125,6 +134,7 @@ def save_outputs(font, out_dir, output_name, formats):
         formats.insert(0, "ttf")
     ttf_path = out_dir / f"{output_name}.ttf"
     font.flavor = None
+    font.recalcTimestamp = False
     font.save(str(ttf_path))
     print(f"[输出] {ttf_path} ({ttf_path.stat().st_size / 1024 / 1024:.2f} MB)")
     for fmt in formats:
@@ -274,6 +284,7 @@ def merge_static(args, config, strategy):
     style_name = config.get("style_name", "Regular")
     output_name = args.output_name or config.get("output_name") or "Merged-Regular"
     rename_font(base, family_name, style_name)
+    apply_android_postprocess(base, config)
     save_outputs(base, args.out_dir, output_name, config.get("formats") or ["ttf", "woff2"])
     print("[完成] 字体合并成功。")
 
@@ -393,76 +404,100 @@ def merge_variable_cjk(args, config, strategy):
     print(f"[主字体 wght 轴] {base_axis.minValue} / {base_axis.defaultValue} / {base_axis.maxValue} avar={'有' if base_avar else '无'}")
     print(f"[补充字体 wght 轴] {donor_axis.minValue} / {donor_axis.defaultValue} / {donor_axis.maxValue} avar={'有' if donor_avar else '无'}")
 
+    def apply_segments(segments, value):
+        if not segments:
+            return value
+        keys = sorted(segments.keys())
+        if value <= keys[0]:
+            return segments[keys[0]]
+        if value >= keys[-1]:
+            return segments[keys[-1]]
+        for i in range(len(keys) - 1):
+            left, right = keys[i], keys[i + 1]
+            if left <= value <= right:
+                t = 0.0 if right == left else (value - left) / (right - left)
+                return segments[left] + t * (segments[right] - segments[left])
+        return value
+
     def donor_internal_p(user_weight):
-        norm = normalize_axis(user_weight, donor_axis)
-        if donor_avar:
-            keys = sorted(donor_avar.keys())
-            if norm <= keys[0]:
-                return donor_avar[keys[0]]
-            if norm >= keys[-1]:
-                return donor_avar[keys[-1]]
-            for i in range(len(keys) - 1):
-                left, right = keys[i], keys[i + 1]
-                if left <= norm <= right:
-                    t = 0.0 if right == left else (norm - left) / (right - left)
-                    return donor_avar[left] + t * (donor_avar[right] - donor_avar[left])
-        return norm
+        w = min(max(user_weight, donor_axis.minValue), donor_axis.maxValue)
+        return apply_segments(donor_avar, normalize_axis(w, donor_axis))
 
     def base_q(user_weight):
-        norm = normalize_axis(user_weight, base_axis)
-        if base_avar:
-            keys = sorted(base_avar.keys())
-            if norm <= keys[0]:
-                return base_avar[keys[0]]
-            if norm >= keys[-1]:
-                return base_avar[keys[-1]]
-            for i in range(len(keys) - 1):
-                left, right = keys[i], keys[i + 1]
-                if left <= norm <= right:
-                    t = 0.0 if right == left else (norm - left) / (right - left)
-                    return base_avar[left] + t * (base_avar[right] - base_avar[left])
-        return norm
+        w = min(max(user_weight, base_axis.minValue), base_axis.maxValue)
+        return apply_segments(base_avar, normalize_axis(w, base_axis))
 
-    # 关键权重（用户重量）：把 donor 的可变设计空间重映射到 base 的 wght 轴
-    default_pf_weight = donor_axis.defaultValue
+    def axis_break_weights(axis, avar):
+        weights = {float(axis.minValue), float(axis.defaultValue), float(axis.maxValue)}
+        if avar:
+            for norm_key in avar.keys():
+                if norm_key <= 0:
+                    w = axis.defaultValue + norm_key * (axis.defaultValue - axis.minValue)
+                else:
+                    w = axis.defaultValue + norm_key * (axis.maxValue - axis.defaultValue)
+                weights.add(round(float(w), 6))
+        return weights
+
     # base 默认重量对应的 donor 内部坐标
-    base_default_user = base_axis.defaultValue
-    if base_axis.minValue <= base_default_user <= base_axis.maxValue and donor_axis.minValue <= base_default_user <= donor_axis.maxValue:
-        p0 = donor_internal_p(base_default_user)
-    else:
-        p0 = donor_internal_p(default_pf_weight)
-    print(f"[对齐] base 默认重量 {base_default_user} -> donor 内部坐标 p0={p0:.6f}")
+    p0 = donor_internal_p(base_axis.defaultValue)
+    print(f"[对齐] base 默认重量 {base_axis.defaultValue} -> donor 内部坐标 p0={p0:.6f}")
 
-    q100 = base_q(max(100.0, base_axis.minValue))
-    q300 = base_q(300.0)
-    q800 = base_q(800.0)
-    q900 = base_q(min(900.0, base_axis.maxValue))
-    p100 = donor_internal_p(100.0)
-    p300 = donor_internal_p(300.0)
-    p800 = donor_internal_p(800.0)
-    p900 = donor_internal_p(900.0)
+    break_weights = axis_break_weights(base_axis, base_avar)
+    for w in axis_break_weights(donor_axis, donor_avar):
+        if base_axis.minValue <= w <= base_axis.maxValue:
+            break_weights.add(w)
+    break_weights.add(float(base_axis.defaultValue))
 
-    tuple_specs = [
-        ((-1.0, -1.0, q100), p100),
-        ((-1.0, q100, q300), p100),
-        ((q100, q300, 0.0), p300),
-        ((0.0, q800, q900), p800),
-        ((q800, q900, 1.0), p900),
-        ((q900, 1.0, 1.0), p900),
-    ]
+    points_by_q = {}
+    for w in sorted(break_weights):
+        q = base_q(w)
+        p = donor_internal_p(w)
+        points_by_q[round(q, 6)] = (q, p)
+    points = [points_by_q[k] for k in sorted(points_by_q)]
+
+    # 去掉共线的中间节点，得到最少且精确的分段线性节点
+    pruned = [points[0]]
+    for i in range(1, len(points) - 1):
+        q0, p_0 = pruned[-1]
+        q1, p_1 = points[i]
+        q2, p_2 = points[i + 1]
+        if abs(q1) < 1e-9:
+            pruned.append(points[i])
+            continue
+        slope1 = (p_1 - p_0) / (q1 - q0) if q1 != q0 else float("inf")
+        slope2 = (p_2 - p_1) / (q2 - q1) if q2 != q1 else float("inf")
+        if abs(slope1 - slope2) > 1e-6:
+            pruned.append(points[i])
+    pruned.append(points[-1])
+
+    tuple_specs = []
+    for idx, (q, p) in enumerate(pruned):
+        if abs(q) < 1e-9:
+            continue
+        start = q if idx == 0 else pruned[idx - 1][0]
+        end = q if idx == len(pruned) - 1 else pruned[idx + 1][0]
+        tuple_specs.append(((start, q, end), p))
+    print("[设计空间] 关键节点: " + ", ".join(f"(q={q:+.4f}, p={p:+.4f})" for q, p in pruned))
     for axes_triple, p_value in tuple_specs:
         coeff_min = max(-p_value, 0.0) - max(-p0, 0.0)
         coeff_max = max(p_value, 0.0) - max(p0, 0.0)
         print(f"  tuple wght={tuple((round(v, 4) for v in axes_triple))} p={p_value:.4f} "
               f"delta=({coeff_min:.4f})*Dmin + ({coeff_max:.4f})*Dmax")
 
+    reuse_existing = bool(donor_cfg.get("reuse_existing_glyphs", config.get("reuse_existing_glyphs", True)))
+    if "DSIG" in base:
+        del base["DSIG"]
+
     base_glyf = base["glyf"]
     base_hmtx = base["hmtx"].metrics
+    base_vmtx = base["vmtx"].metrics if "vmtx" in base else None
+    donor_vmtx = donor["vmtx"].metrics if "vmtx" in donor else None
     base_gvar = base["gvar"]
     donor_glyf = donor["glyf"]
     donor_hmtx = donor["hmtx"]
     donor_gvar = donor["gvar"]
     donor_cmap = donor.getBestCmap()
+    base_cmap_original = dict(base.getBestCmap())
 
     order = list(base.getGlyphOrder())
     used_names = set(order)
@@ -470,12 +505,13 @@ def merge_variable_cjk(args, config, strategy):
     base_gvar_glyph_count = len(order)
 
     target_codepoints = sorted(cp for cp in donor_cmap if in_ranges(cp, ranges))
-    print(f"[目标码位] {len(target_codepoints)} 个")
+    print(f"[目标码位] {len(target_codepoints)} 个 (复用已有字形: {reuse_existing})")
 
     copied = {}
     added_codepoints = 0
     skipped = 0
     new_names = []
+    replaced_existing = 0
 
     for cp in target_codepoints:
         src_name = donor_cmap[cp]
@@ -487,13 +523,20 @@ def merge_variable_cjk(args, config, strategy):
             added_codepoints += 1
             continue
 
-        base_name = f"uni{cp:04X}" if cp <= 0xFFFF else f"u{cp:X}"
-        dst_name = base_name
-        suffix = 1
-        while dst_name in used_names:
-            dst_name = f"{base_name}.{suffix}"
-            suffix += 1
-        used_names.add(dst_name)
+        existing_name = base_cmap_original.get(cp)
+        if reuse_existing and existing_name and existing_name in used_names:
+            dst_name = existing_name
+            replaced_existing += 1
+        else:
+            base_name = f"uni{cp:04X}" if cp <= 0xFFFF else f"u{cp:X}"
+            dst_name = base_name
+            suffix = 1
+            while dst_name in used_names:
+                dst_name = f"{base_name}.{suffix}"
+                suffix += 1
+            used_names.add(dst_name)
+            order.append(dst_name)
+            new_names.append(dst_name)
         copied[src_name] = dst_name
 
         src_glyph = donor_glyf[src_name]
@@ -537,9 +580,13 @@ def merge_variable_cjk(args, config, strategy):
 
         lsb = getattr(glyph, "xMin", 0) if n_points > 0 else 0
         base_glyf[dst_name] = glyph
-        order.append(dst_name)
-        new_names.append(dst_name)
         base_hmtx[dst_name] = (int(round(donor_advance * scale)), int(lsb))
+        if base_vmtx is not None:
+            if donor_vmtx is not None and src_name in donor_vmtx:
+                v_adv, tsb = donor_vmtx[src_name]
+            else:
+                v_adv, tsb = base["head"].unitsPerEm, (getattr(glyph, "yMax", 0) if n_points > 0 else 0)
+            base_vmtx[dst_name] = (int(round(v_adv * scale)), int(round(tsb * scale)))
 
         if n_points > 0:
             new_orig_full = new_coords + [(0, 0), (int(round(donor_advance * scale)), 0), (0, 0), (0, 0)]
@@ -557,13 +604,16 @@ def merge_variable_cjk(args, config, strategy):
                 tv = TupleVariation(axes={"wght": axes_triple}, coordinates=optimized)
                 new_tvs.append(tv)
             variations[dst_name] = new_tvs
+        else:
+            variations.pop(dst_name, None)
 
         add_cmap_mapping(base, cp, dst_name)
         added_codepoints += 1
-        if len(new_names) % 5000 == 0:
-            print(f"  已处理 {len(new_names)} 个字形 ...")
+        if added_codepoints % 5000 == 0:
+            print(f"  已处理 {added_codepoints} 个码位 ...")
 
-    print(f"[合并] 新增/替换码位: {added_codepoints}, 跳过: {skipped}, 新字形: {len(new_names)}")
+    print(f"[合并] 处理码位: {added_codepoints}, 跳过: {skipped}, "
+          f"替换已有字形: {replaced_existing}, 新增字形: {len(new_names)}")
 
     # 更新字体全局结构
     base.setGlyphOrder(order)
@@ -575,21 +625,26 @@ def merge_variable_cjk(args, config, strategy):
         except Exception as exc:
             print(f"[提示] maxp.recalc 失败，忽略: {exc}")
     base["hhea"].numberOfHMetrics = len(order)
+    if "vhea" in base:
+        base["vhea"].numberOfVMetrics = len(order)
+    if hasattr(base_gvar, "glyphCount"):
+        base_gvar.glyphCount = len(order)
     print(f"[字形数] {base_gvar_glyph_count} -> {len(order)}")
 
-    # 扩展 HVAR 映射：新字形无宽度变化（常量宽度）
+    # 被替换/新增的字形按常量宽度处理，写入 HVAR 无变化映射
     hvar = base["HVAR"].table if "HVAR" in base else None
     if hvar is not None and getattr(hvar, "AdvWidthMap", None) is not None:
         mapping = getattr(hvar.AdvWidthMap, "mapping", None)
         if isinstance(mapping, dict):
-            for name in new_names:
+            for name in copied.values():
                 mapping[name] = 0xFFFFFFFF
-            print(f"[HVAR] 已为 {len(new_names)} 个新字形写入无宽度变化的映射")
+            print(f"[HVAR] 已为 {len(copied)} 个字形写入无宽度变化的映射")
 
     family_name = args.family if args.family is not None else config.get("family_name", "")
     style_name = config.get("style_name", "Regular")
     output_name = args.output_name or config.get("output_name") or "Merged-Variable"
     rename_font(base, family_name, style_name)
+    apply_android_postprocess(base, config)
     save_outputs(base, args.out_dir, output_name, config.get("formats") or ["ttf"])
     print("[完成] 可变字体合并成功。")
 

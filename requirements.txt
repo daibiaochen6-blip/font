@@ -1,2 +1,5 @@
 fonttools>=4.50
 brotli>=1.1
+uharfbuzz>=0.39
+opentype-sanitizer>=8.2
+pillow>=10
